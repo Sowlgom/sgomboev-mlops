@@ -1,4 +1,7 @@
 import argparse
+from datetime import datetime
+import json
+import sqlite3
 import math
 import os
 from logging.config import dictConfig
@@ -143,13 +146,153 @@ def process_numbers():
     return {"status": "success", "data": price}
 
 
+DB_PATH = str(PROJECT_ROOT / "service" / "predictions.db")
+
+
+def get_db_connection() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    """Создает таблицу логов предсказаний в SQLite, если её еще нет."""
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS prediction_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                model TEXT NOT NULL,
+                status TEXT NOT NULL,
+                raw_input TEXT NOT NULL,
+                features TEXT,
+                prediction INTEGER,
+                error TEXT
+            )
+            """
+        )
+        conn.commit()
+
+
+def log_prediction(
+    raw_input: dict,
+    features: dict | None,
+    output_price: int | None,
+    status: str,
+    error: str | None = None,
+):
+    """Записывает вход и выход модели в SQLite."""
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO prediction_logs (timestamp, model, status, raw_input, features, prediction, error)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                app.config.get("model_name", MODEL_NAME),
+                status,
+                json.dumps(raw_input, ensure_ascii=False),
+                json.dumps(features, ensure_ascii=False) if features else None,
+                output_price,
+                error,
+            ),
+        )
+        conn.commit()
+
+
+def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
+    """Возвращает последние записи и агрегированную статистику из SQLite."""
+    with get_db_connection() as conn:
+        stats_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS ok_count,
+                AVG(CASE WHEN status = 'success' THEN prediction END) AS avg_price
+            FROM prediction_logs
+            """
+        ).fetchone()
+
+        rows = conn.execute(
+            """
+            SELECT id, timestamp, model, status, raw_input, features, prediction, error
+            FROM prediction_logs
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    records = []
+    for r in rows:
+        records.append({
+            "id": r["id"],
+            "timestamp": r["timestamp"],
+            "model": r["model"],
+            "status": r["status"],
+            "raw_input": json.loads(r["raw_input"]) if r["raw_input"] else {},
+            "features": json.loads(r["features"]) if r["features"] else None,
+            "prediction": r["prediction"],
+            "error": r["error"],
+        })
+
+    stats = {
+        "total": stats_row["total"] or 0,
+        "ok_count": stats_row["ok_count"] or 0,
+        "avg_price": stats_row["avg_price"] or 0,
+    }
+    return records, stats
+
+
+@app.route("/dashboard")
+def dashboard():
+    records, stats = get_dashboard_data(limit=100)
+    return render_template(
+        "dash.html",
+        records=records,
+        stats=stats,
+        db_path=DB_PATH,
+        active_model=app.config.get("model_name", MODEL_NAME),
+    )
+
+
+init_db()
+
+
+@app.after_request
+def record_prediction(response):
+    """Записывает результат API, сохраняя проверку входа и загрузчик лабораторной 3."""
+    if request.path != "/api/numbers" or response.status_code == 401:
+        return response
+    raw_input = request.get_json(silent=True)
+    if not isinstance(raw_input, dict):
+        raw_input = {}
+    try:
+        features = parse_features(raw_input)
+    except ValueError:
+        features = None
+    body = response.get_json(silent=True) or {}
+    success = response.status_code == 200 and body.get("status") == "success"
+    log_prediction(
+        raw_input=raw_input,
+        features=features,
+        output_price=body.get("data") if success else None,
+        status="success" if success else "error",
+        error=None if success else str(body.get("data", response.status)),
+    )
+    return response
+
+
 if __name__ == "__main__":
     """Parse arguments and run lifecycle steps"""
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "-m",
         "--model",
-        help="baseline_const, lin_reg или MLflow URI: models:/имя@алиас, models:/имя/версия, runs:/run_id/model",
+        help="baseline_const, lin_reg, models:/имя@алиас, models:/имя/версия, runs:/run_id/model",
         default=MODEL_NAME,
     )
     parser.add_argument("--port", type=int, default=5000, help="Порт веб-приложения")

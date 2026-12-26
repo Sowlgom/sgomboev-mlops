@@ -4,3 +4,14 @@ data/
 features/
 mlruns/
 mlflow.db
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+/logs/
+/mlartifacts/
