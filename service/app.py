@@ -286,6 +286,47 @@ def record_prediction(response):
     return response
 
 
+# Настройки RAG читаются модулями преподавателя через os.environ.
+for _key in ("OLLAMA_URL", "OLLAMA_EMBED_MODEL", "OLLAMA_LLM_MODEL", "LISTINGS_DB_PATH", "RAG_TOP_K"):
+    if config.get(_key):
+        os.environ[_key] = config[_key]
+
+try:
+    try:
+        from . import llm_chat
+    except ImportError:
+        import llm_chat
+    LLM_IMPORT_ERROR = None
+except ImportError as exc:
+    llm_chat = None
+    LLM_IMPORT_ERROR = str(exc)
+
+
+@app.route("/api/chat", methods=["POST"])
+@auth.login_required
+def chat():
+    """RAG-чат: подбор квартир по описанию объявлений (Ollama + Haystack)."""
+    data = request.get_json(silent=True) or {}
+    question = str(data.get("question") or data.get("message") or "").strip()
+
+    if not question:
+        return {"status": "error", "data": "Пустой вопрос"}, 400
+    if llm_chat is None:
+        return {"status": "error", "data": f"RAG-модуль недоступен: {LLM_IMPORT_ERROR}"}, 503
+
+    try:
+        result = llm_chat.ask(question)
+    except llm_chat.ChatError as exc:
+        app.logger.warning(f"Chat error: {exc}")
+        return {"status": "error", "data": str(exc)}, 503
+    except Exception as exc:
+        app.logger.exception("Chat failed")
+        return {"status": "error", "data": f"Ошибка чата: {exc}"}, 500
+
+    app.logger.info(f"Chat question: {question} | docs: {len(result['documents'])}")
+    return {"status": "success", "data": result}
+
+
 if __name__ == "__main__":
     """Parse arguments and run lifecycle steps"""
     parser = argparse.ArgumentParser()
