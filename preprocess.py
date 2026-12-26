@@ -149,4 +149,3 @@ def main(folder: str, out_dir: str = "features", out_name: str = "all_features.c
 
 if __name__ == "__main__":
     main(folder="./data", out_dir="./features")
-    

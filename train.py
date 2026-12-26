@@ -91,7 +91,6 @@ def train():
     X = df[FEATURE_COLS]
     y = df[TARGET_COL]
 
-    y_train_raw = y
     if PARAMS["log_target"]:
         y = np.log1p(y)
 
@@ -143,7 +142,7 @@ def train():
         # Важность признаков (для линейной модели — коэффициенты)
         reg = model.named_steps["regressor"]
         if hasattr(reg, "coef_"):
-            coefs = dict(zip(FEATURE_COLS, map(float, reg.coef_)))
+            coefs = dict(zip(FEATURE_COLS, map(float, reg.coef_), strict=True))
             mlflow.log_dict(coefs, "coefficients.json")
             print("Коэффициенты (на стандартизованных признаках):", coefs)
 
