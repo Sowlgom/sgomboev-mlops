@@ -13,3 +13,7 @@ flask_httpauth
 locust
 openpyxl 
 mlflow
+ruff
+haystack-ai
+ollama-haystack
+sqlite-vec
